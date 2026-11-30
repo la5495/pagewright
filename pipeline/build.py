@@ -317,7 +317,18 @@ def add_image(slide, b: dict, img_path: Path, w: int, h: int, idx: int, text_box
                              Emu((x1 - x0) * EMU_PER_PX), Emu((y1 - y0) * EMU_PER_PX))
 
 
-def add_table(slide, b: dict, w: int, h: int) -> None:
+def _cell_bg(img: np.ndarray, cx0: int, cy0: int, cx1: int, cy1: int) -> RGBColor:
+    """取单元格上下边带的中位色作为底色（避开中间的文字）。"""
+    band = max(2, min(5, (cy1 - cy0) // 4))
+    parts = [img[cy0:cy0 + band, cx0:cx1], img[max(cy0, cy1 - band):cy1, cx0:cx1]]
+    px = np.concatenate(parts).reshape(-1, 3).astype(np.int16)
+    if len(px) == 0:
+        return RGBColor(0xFF, 0xFF, 0xFF)
+    m = np.median(px, axis=0)
+    return RGBColor(int(m[2]), int(m[1]), int(m[0]))
+
+
+def add_table(slide, b: dict, w: int, h: int, img: np.ndarray | None = None) -> None:
     rows = b.get("rows") or []
     if len(rows) < 2:
         return
@@ -326,16 +337,35 @@ def add_table(slide, b: dict, w: int, h: int) -> None:
     shape = slide.shapes.add_table(n_rows, n_cols, Emu(x0 * EMU_PER_PX), Emu(y0 * EMU_PER_PX),
                                    Emu((x1 - x0) * EMU_PER_PX), Emu((y1 - y0) * EMU_PER_PX))
     table = shape.table
+    row_h = (y1 - y0) / n_rows
+    col_w = (x1 - x0) / n_cols
+    for r in table.rows:
+        r.height = Emu(int(row_h * EMU_PER_PX))
+    for c in table.columns:
+        c.width = Emu(int(col_w * EMU_PER_PX))
+    pt = max(7.0, min(12.0, row_h * 0.38 * 0.72))
     for ri, row in enumerate(rows):
         for ci in range(n_cols):
             cell = table.cell(ri, ci)
             cell.text = str(row[ci]) if ci < len(row) else ""
+            cell.margin_left = cell.margin_right = Emu(int(0.02 * 914400))
+            cell.margin_top = cell.margin_bottom = Emu(0)
+            cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+            if img is not None:
+                cx0 = int(x0 + ci * col_w)
+                cx1 = int(x0 + (ci + 1) * col_w)
+                cy0 = int(y0 + ri * row_h)
+                cy1 = int(y0 + (ri + 1) * row_h)
+                cell.fill.solid()
+                cell.fill.fore_color.rgb = _cell_bg(img, cx0, cy0, cx1, cy1)
             for p in cell.text_frame.paragraphs:
                 p.alignment = PP_ALIGN.CENTER
                 for run in p.runs:
-                    run.font.size = Pt(9)
+                    run.font.size = Pt(round(pt, 1))
                     run.font.name = DEFAULT_FONT
                     run.font.bold = ri == 0
+                    if ri == 0:
+                        run.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
 
 
 def add_page(prs: Presentation, img_path: Path, blocks: list) -> None:
@@ -354,7 +384,7 @@ def add_page(prs: Presentation, img_path: Path, blocks: list) -> None:
 
     for b in blocks:
         if b.get("kind") == "table":
-            add_table(slide, b, w, h)
+            add_table(slide, b, w, h, img)
     text_boxes_px = [
         _to_px(b["bbox"], w, h)
         for b in blocks
