@@ -1,16 +1,17 @@
-"""在线 Demo：上传 PDF → 下载可编辑 PPTX。
+"""在线 Demo：上传 PDF → 后台转换 → 轮询进度 → 下载可编辑 PPTX。
 
 启动：
     pip install -r requirements.txt
-    uvicorn app:app --host 0.0.0.0 --port 8000
+    uvicorn app:app --host 0.0.0.0 --port 8011
 """
 import shutil
 import tempfile
+import threading
 import uuid
 from pathlib import Path
 
 import fitz  # PyMuPDF
-from fastapi import FastAPI, File, UploadFile
+from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 
 from pipeline.build import add_page, new_presentation
@@ -18,6 +19,8 @@ from pipeline.config import PAGE_W, ROOT
 from pipeline.vlm import parse_page
 
 app = FastAPI(title="PDF → 可编辑 PPTX")
+
+JOBS: dict = {}
 
 HTML = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
@@ -31,7 +34,9 @@ HTML = """<!doctype html>
  input[type=file]{margin:8px 0}
  button{background:#1f6feb;color:#fff;border:0;border-radius:8px;padding:10px 22px;font-size:15px;cursor:pointer}
  button:disabled{opacity:.5;cursor:wait}
- #msg{font-size:14px;margin-top:14px;color:#646a73}
+ #msg{font-size:14px;margin-top:14px;color:#646a73;min-height:22px}
+ .bar{height:6px;background:#e5e8ec;border-radius:3px;overflow:hidden;margin:14px 0 6px;display:none}
+ .bar i{display:block;height:100%;width:0;background:#1f6feb;transition:width .3s}
 </style></head><body>
 <div class="card">
  <h1>PDF 画册 → 可编辑 PPTX</h1>
@@ -40,7 +45,8 @@ HTML = """<!doctype html>
   <div class="drop">
    <input type="file" id="file" accept=".pdf" required>
    <div><button id="btn" type="submit">开始转换</button></div>
-   <div id="msg">转换需要几十秒到几分钟，取决于页数</div>
+   <div class="bar" id="bar"><i></i></div>
+   <div id="msg">每页约需 30–90 秒，页数越多越久</div>
   </div>
  </form>
 </div>
@@ -50,22 +56,62 @@ document.getElementById('f').addEventListener('submit', async e=>{
   const f = document.getElementById('file').files[0];
   if(!f) return;
   const btn = document.getElementById('btn'), msg = document.getElementById('msg');
-  btn.disabled = true; msg.textContent = '正在转换，请稍候…';
-  const fd = new FormData(); fd.append('file', f);
+  const bar = document.getElementById('bar'), fill = bar.querySelector('i');
+  btn.disabled = true; msg.textContent = '正在上传…'; bar.style.display = 'block'; fill.style.width = '2%';
   try{
+    const fd = new FormData(); fd.append('file', f);
     const r = await fetch('/convert', {method:'POST', body:fd});
     if(!r.ok) throw new Error(await r.text());
-    const blob = await r.blob();
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = f.name.replace(/\\.pdf$/i,'') + '.pptx';
-    a.click();
-    msg.textContent = '完成，已开始下载';
+    const {job} = await r.json();
+    const timer = setInterval(async ()=>{
+      try{
+        const p = await (await fetch('/progress/' + job)).json();
+        if(p.state === 'running'){
+          const pct = p.total ? Math.max(5, Math.round(p.page / p.total * 100)) : 10;
+          fill.style.width = pct + '%';
+          msg.textContent = p.total ? `正在处理第 ${p.page}/${p.total} 页…` : '正在处理…';
+        } else if(p.state === 'done'){
+          clearInterval(timer); fill.style.width = '100%';
+          msg.textContent = '完成，正在下载…';
+          window.location = '/download/' + job;
+          btn.disabled = false;
+        } else if(p.state === 'error'){
+          clearInterval(timer); msg.textContent = '失败：' + p.error;
+          btn.disabled = false;
+        }
+      }catch(err){ /* 轮询失败忽略 */ }
+    }, 2000);
   }catch(err){
-    msg.textContent = '失败：' + err.message;
-  }finally{ btn.disabled = false; }
+    msg.textContent = '失败：' + err.message; btn.disabled = false;
+  }
 });
 </script></body></html>"""
+
+
+def _process(job: str, pdf_path: Path, tmp: Path) -> None:
+    try:
+        doc = fitz.open(pdf_path)
+        total = doc.page_count
+        JOBS[job] = {"state": "running", "page": 0, "total": total}
+        prs = new_presentation()
+        for i, page in enumerate(doc):
+            JOBS[job]["page"] = i + 1      # 正在处理第 i+1 页
+            zoom = PAGE_W / page.rect.width
+            pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom))
+            img_path = tmp / f"p{i + 1:02d}.png"
+            pix.save(img_path)
+            blocks = parse_page(img_path, use_cache=False)["blocks"]
+            add_page(prs, img_path, blocks)
+            JOBS[job]["page"] = i + 1
+        out_dir = ROOT / "outputs"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out = out_dir / f"{job}.pptx"
+        prs.save(out)
+        JOBS[job] = {"state": "done", "page": total, "total": total, "file": str(out)}
+    except Exception as e:  # noqa: BLE001
+        JOBS[job] = {"state": "error", "error": f"{type(e).__name__}: {e}"}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -76,26 +122,27 @@ def index():
 @app.post("/convert")
 def convert(file: UploadFile = File(...)):
     tmp = Path(tempfile.mkdtemp(prefix="pdf2pptx_"))
-    try:
-        pdf_path = tmp / "input.pdf"
-        with open(pdf_path, "wb") as fh:
-            shutil.copyfileobj(file.file, fh)
-
-        doc = fitz.open(pdf_path)
-        prs = new_presentation()
-        job = uuid.uuid4().hex[:8]
-        for i, page in enumerate(doc):
-            zoom = PAGE_W / page.rect.width
-            pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom))
-            img_path = tmp / f"{job}_p{i + 1:02d}.png"
-            pix.save(img_path)
-            blocks = parse_page(img_path, use_cache=False)["blocks"]
-            add_page(prs, img_path, blocks)
-        out_dir = ROOT / "outputs"
-        out_dir.mkdir(parents=True, exist_ok=True)
-        out = out_dir / f"{job}.pptx"
-        prs.save(out)
-        return FileResponse(str(out), filename="converted.pptx",
-                            media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation")
-    finally:
+    pdf_path = tmp / "input.pdf"
+    with open(pdf_path, "wb") as fh:
+        shutil.copyfileobj(file.file, fh)
+    if pdf_path.stat().st_size == 0:
         shutil.rmtree(tmp, ignore_errors=True)
+        raise HTTPException(400, "空文件")
+    job = uuid.uuid4().hex[:8]
+    JOBS[job] = {"state": "queued", "page": 0, "total": 0}
+    threading.Thread(target=_process, args=(job, pdf_path, tmp), daemon=True).start()
+    return {"job": job}
+
+
+@app.get("/progress/{job}")
+def progress(job: str):
+    return JOBS.get(job, {"state": "missing"})
+
+
+@app.get("/download/{job}")
+def download(job: str):
+    info = JOBS.get(job)
+    if not info or info.get("state") != "done":
+        raise HTTPException(404, "任务未完成")
+    return FileResponse(info["file"], filename="converted.pptx",
+                        media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation")

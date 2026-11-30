@@ -6,6 +6,7 @@ import numpy as np
 from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
+from pptx.oxml.ns import qn
 from pptx.util import Emu, Pt
 
 from .config import (
@@ -90,27 +91,142 @@ def make_background(img_path: Path, blocks: list, out_path: Path) -> Path:
     return out_path
 
 
-def add_text(slide, b: dict, img: np.ndarray, w: int, h: int) -> None:
-    x0, y0, x1, y1 = _to_px(b["bbox"], w, h)
-    text_h, color = measure_text(img, (x0, y0, x1, y1))
-    if text_h is None:
-        text_h = max(y1 - y0, 8)
-    pt = text_h * FONT_PT_PER_PX * 0.95
-    pt = max(MIN_PT, min(MAX_PT, pt))
+def estimate_text_width(text: str, pt: float) -> float:
+    em = pt * 100 / 72
+    wid = 0.0
+    for ch in text:
+        if ch == "\n":
+            continue
+        if ord(ch) > 0x2E80:
+            wid += em
+        elif ch == " ":
+            wid += em * 0.3
+        else:
+            wid += em * 0.55
+    return wid
+
+
+def refine_text_bbox(img: np.ndarray, bbox, pad: int = 8, grow: int = 12):
+    """先把框内空白边裁掉，再向外扩到文字像素边界（X/Y 双向）。"""
+    h, w = img.shape[:2]
+    x0, y0, x1, y1 = bbox
+    ex0, ey0 = max(0, x0 - pad), max(0, y0 - pad)
+    ex1, ey1 = min(w, x1 + pad), min(h, y1 + pad)
+    if ex1 - ex0 < 4 or ey1 - ey0 < 4:
+        return bbox
+    crop = img[ey0:ey1, ex0:ex1].astype(np.int16)
+    border = np.concatenate([crop[0], crop[-1], crop[:, 0], crop[:, -1]])
+    bg = np.median(border, axis=0)
+    fg = np.abs(crop - bg).sum(axis=2) > 60
+    row_hit = fg.sum(axis=1) > max(1, (ex1 - ex0) * 0.015)
+    col_hit = fg.sum(axis=0) > max(1, (ey1 - ey0) * 0.015)
+
+    def trim(flags, a, b):
+        idx = np.where(flags[a:b])[0]
+        if len(idx) == 0:
+            return a, b, False
+        na, nb = a + int(idx[0]), a + int(idx[-1]) + 1
+        up = 0
+        while na > 1 and flags[na - 1] and up < grow:
+            na -= 1
+            up += 1
+        dn = 0
+        while nb < len(flags) - 1 and flags[nb] and dn < grow:
+            nb += 1
+            dn += 1
+        return na, nb, True
+
+    ry0, ry1, ok1 = trim(row_hit, y0 - ey0, y1 - ey0)
+    rx0, rx1, ok2 = trim(col_hit, x0 - ex0, x1 - ex0)
+    if not (ok1 and ok2):
+        return bbox
+    nx0, ny0, nx1, ny1 = ex0 + rx0, ey0 + ry0, ex0 + rx1, ey0 + ry1
+    if nx1 - nx0 < 4 or ny1 - ny0 < 4:
+        return bbox
+    return (nx0, ny0, nx1, ny1)
+
+
+def prepare_text(img: np.ndarray, b: dict, w: int, h: int) -> dict:
+    bbox = refine_text_bbox(img, _to_px(b["bbox"], w, h))
+    th, color = measure_text(img, bbox)
+    if th is None:
+        th = max(bbox[3] - bbox[1], 8)
+    pt = max(MIN_PT, min(MAX_PT, th * FONT_PT_PER_PX * 0.95))
+    return {"bbox": bbox, "th": th, "color": color, "pt": pt}
+
+
+def normalize_font_sizes(items: list, ratio: float = 1.3) -> None:
+    """同页按加粗分组，字号相近的聚成一簇，簇内取中位数字号统一。"""
+    for bold in (True, False):
+        group = [it for it in items if bool(it["b"].get("bold")) == bold]
+        if len(group) < 2:
+            continue
+        group.sort(key=lambda it: it["pt"])
+        clusters = [[group[0]]]
+        for it in group[1:]:
+            if it["pt"] / clusters[-1][-1]["pt"] <= ratio:
+                clusters[-1].append(it)
+            else:
+                clusters.append([it])
+        for cl in clusters:
+            if len(cl) < 2 or cl[-1]["pt"] / cl[0]["pt"] > ratio:
+                continue
+            med = float(np.median([it["pt"] for it in cl]))
+            for it in cl:
+                it["pt"] = round(med, 1)
+
+
+def set_run_font(run, name: str) -> None:
+    """同时写 a:latin / a:ea / a:cs，避免中文回落宋体、字号漂移。"""
+    run.font.name = name
+    rPr = run._r.get_or_add_rPr()
+    latin = rPr.find(qn("a:latin"))
+    if latin is None:
+        return
+    ea = rPr.find(qn("a:ea"))
+    if ea is None:
+        ea = rPr.makeelement(qn("a:ea"), {})
+        latin.addnext(ea)
+    ea.set("typeface", name)
+    cs = rPr.find(qn("a:cs"))
+    if cs is None:
+        cs = rPr.makeelement(qn("a:cs"), {})
+        ea.addnext(cs)
+    cs.set("typeface", name)
+
+
+def add_text(slide, it: dict, w: int, h: int) -> None:
+    b = it["b"]
+    x0, y0, x1, y1 = it["bbox"]
+    pt = it["pt"]
+    color = it["color"]
+    text = b.get("text", "")
+    box_w = max(x1 - x0, 10)
+    box_h = max(y1 - y0, 10)
+    long_text = len(text) > 20 or "\n" in text
+    if long_text:
+        wrap = True
+        n_lines = max(1, int(np.ceil(estimate_text_width(text, pt) / box_w)))
+        box_h = min(h - y0, max(box_h, int(n_lines * it["th"] * 1.4)))
+    else:
+        wrap = False
+        est = estimate_text_width(text, pt)
+        if est > box_w * 1.02:
+            pt = max(MIN_PT, pt * box_w * 0.98 / est)
     tb = slide.shapes.add_textbox(Emu(x0 * EMU_PER_PX), Emu(y0 * EMU_PER_PX),
-                                  Emu(max(x1 - x0, 10) * EMU_PER_PX), Emu(max(y1 - y0, 10) * EMU_PER_PX))
+                                  Emu(box_w * EMU_PER_PX), Emu(box_h * EMU_PER_PX))
     tf = tb.text_frame
-    tf.word_wrap = False
+    tf.word_wrap = wrap
     tf.auto_size = MSO_AUTO_SIZE.NONE
     tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = 0
-    tf.vertical_anchor = MSO_ANCHOR.MIDDLE
+    tf.vertical_anchor = MSO_ANCHOR.TOP if wrap else MSO_ANCHOR.MIDDLE
     p = tf.paragraphs[0]
     p.alignment = ALIGN.get(b.get("align", "left"), PP_ALIGN.LEFT)
     run = p.add_run()
-    run.text = b.get("text", "")
-    run.font.size = Pt(round(pt, 1))
+    run.text = text
+    run.font.size = Pt(pt)
     run.font.bold = bool(b.get("bold"))
-    run.font.name = DEFAULT_FONT
+    set_run_font(run, DEFAULT_FONT)
     run.font.color.rgb = RGBColor(*color) if color else _rgb(b.get("color"))
 
 
@@ -221,9 +337,15 @@ def add_page(prs: Presentation, img_path: Path, blocks: list) -> None:
         if b.get("kind") == "image":
             add_image(slide, b, img_path, w, h, img_i, text_boxes_px)
             img_i += 1
+    texts = []
     for b in blocks:
         if b.get("kind") in TEXT_KINDS and b.get("text"):
-            add_text(slide, b, img, w, h)
+            it = prepare_text(img, b, w, h)
+            it["b"] = b
+            texts.append(it)
+    normalize_font_sizes(texts)
+    for it in texts:
+        add_text(slide, it, w, h)
 
 
 def new_presentation() -> Presentation:
