@@ -69,7 +69,7 @@ def measure_text(img: np.ndarray, bbox) -> tuple:
     groups = [g for g in np.split(ys, np.where(np.diff(ys) > 3)[0] + 1) if len(g) >= 3]
     if not groups:
         return None, None
-    text_h = int(np.median([len(g) for g in groups]))
+    text_h = int(max(len(g) for g in groups))
     px = crop[mask]
     # 输入是 cv2 的 BGR，转成 RGB 给 PPT 用
     color = tuple(int(c) for c in np.median(px, axis=0)[::-1]) if len(px) else None
@@ -175,8 +175,8 @@ def prepare_text(img: np.ndarray, b: dict, w: int, h: int) -> dict:
     bbox = refine_text_bbox(img, _to_px(b["bbox"], w, h))
     th, color = measure_text(img, bbox)
     if th is None:
-        th = max(bbox[3] - bbox[1], 8)
-    pt = max(MIN_PT, min(MAX_PT, th * FONT_PT_PER_PX * 0.95))
+        th = max(8, int((bbox[3] - bbox[1]) * 0.55))
+    pt = max(MIN_PT, min(MAX_PT, th * FONT_PT_PER_PX * 1.05))
     return {"bbox": bbox, "th": th, "color": color, "pt": pt}
 
 
