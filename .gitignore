@@ -1,0 +1,22 @@
+# --- 敏感信息（绝不提交）---
+.env
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# --- 运行产物 ---
+work/
+out/
+outputs/
+*.log
+*.tmp
+
+# --- 系统 / 编辑器 ---
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

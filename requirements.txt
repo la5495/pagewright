@@ -1,0 +1,14 @@
+# 核心依赖（建议 Python 3.11）
+python-pptx>=0.6.23
+opencv-python-headless>=4.9.0
+numpy>=1.26.0
+Pillow>=10.2.0
+
+# Demo 服务
+fastapi>=0.110.0
+uvicorn>=0.29.0
+python-multipart>=0.0.9
+gradio>=4.44.0
+
+# PDF 读取（按需）
+PyMuPDF>=1.24.0
