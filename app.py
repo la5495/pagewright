@@ -11,8 +11,8 @@ import uuid
 from pathlib import Path
 
 import fitz  # PyMuPDF
-from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi import FastAPI, File, HTTPException, Response, UploadFile
+from fastapi.responses import HTMLResponse
 
 from pipeline.build import add_page, new_presentation
 from pipeline.config import PAGE_W, ROOT
@@ -144,5 +144,7 @@ def download(job: str):
     info = JOBS.get(job)
     if not info or info.get("state") != "done":
         raise HTTPException(404, "任务未完成")
-    return FileResponse(info["file"], filename="converted.pptx",
-                        media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation")
+    data = Path(info["file"]).read_bytes()
+    return Response(content=data,
+                    media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                    headers={"Content-Disposition": 'attachment; filename="converted.pptx"'})

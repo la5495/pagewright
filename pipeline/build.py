@@ -76,17 +76,42 @@ def measure_text(img: np.ndarray, bbox) -> tuple:
     return text_h, color
 
 
+def _ring_median(img: np.ndarray, box, ring: int = 12):
+    """取框外一圈像素的中位色和离散度。"""
+    h, w = img.shape[:2]
+    x0, y0, x1, y1 = box
+    ex0, ey0 = max(0, x0 - ring), max(0, y0 - ring)
+    ex1, ey1 = min(w, x1 + ring), min(h, y1 + ring)
+    outer = img[ey0:ey1, ex0:ex1]
+    m = np.ones(outer.shape[:2], bool)
+    m[y0 - ey0:y1 - ey0, x0 - ex0:x1 - ex0] = False
+    px = outer[m]
+    if len(px) == 0:
+        return None, 255.0
+    return np.median(px, axis=0), float(px.std(axis=0).mean())
+
+
 def make_background(img_path: Path, blocks: list, out_path: Path) -> Path:
-    """把文字/图片/表格区域全部抹掉，得到无字底图。"""
+    """抹掉文字/图片/表格：小字块用邻色填充（不留 inpaint 灰块），其余 inpaint。"""
     img = _read(img_path)
     h, w = img.shape[:2]
     mask = np.zeros((h, w), np.uint8)
+    page_area = float(h * w)
     for b in blocks:
-        x0, y0, x1, y1 = _bbox_px(b, w, h)
-        pad = IMG_PAD + 2 if b.get("kind") == "image" else 6
-        cv2.rectangle(mask, (x0 - pad, y0 - pad), (x1 + pad, y1 + pad), 255, -1)
-    mask = cv2.dilate(mask, np.ones((BG_DILATE, BG_DILATE), np.uint8), iterations=1)
-    bg = cv2.inpaint(img, mask, 5, cv2.INPAINT_TELEA)
+        box = b.get("_text_px") if b.get("kind") != "image" else None
+        x0, y0, x1, y1 = box or _bbox_px(b, w, h)
+        pad = IMG_PAD + 2 if b.get("kind") == "image" else 4
+        bx0, by0 = max(0, x0 - pad), max(0, y0 - pad)
+        bx1, by1 = min(w, x1 + pad), min(h, y1 + pad)
+        area = float((bx1 - bx0) * (by1 - by0))
+        if b.get("kind") != "image" and area < page_area * 0.015:
+            med, std = _ring_median(img, (bx0, by0, bx1, by1))
+            if med is not None and std < 8:
+                img[by0:by1, bx0:bx1] = med
+                continue
+        cv2.rectangle(mask, (bx0, by0), (bx1, by1), 255, -1)
+    mask = cv2.dilate(mask, np.ones((5, 5), np.uint8), iterations=1)
+    bg = cv2.inpaint(img, mask, 3, cv2.INPAINT_TELEA)
     _write(out_path, bg)
     return out_path
 
@@ -203,7 +228,8 @@ def add_text(slide, it: dict, w: int, h: int) -> None:
     text = b.get("text", "")
     box_w = max(x1 - x0, 10)
     box_h = max(y1 - y0, 10)
-    long_text = len(text) > 20 or "\n" in text
+    has_cjk = any(ord(ch) > 0x2E80 for ch in text)
+    long_text = "\n" in text or (has_cjk and len(text) > 20) or len(text) > 60
     if long_text:
         wrap = True
         n_lines = max(1, int(np.ceil(estimate_text_width(text, pt) / box_w)))
@@ -319,6 +345,8 @@ def add_page(prs: Presentation, img_path: Path, blocks: list) -> None:
     for b in blocks:
         if b.get("kind") == "image":
             b["_px"] = expand_image_bbox(img, _to_px(b["bbox"], w, h))
+        elif b.get("kind") in TEXT_KINDS and b.get("text"):
+            b["_text_px"] = refine_text_bbox(img, _to_px(b["bbox"], w, h))
     slide = prs.slides.add_slide(prs.slide_layouts[6])
 
     bg = make_background(img_path, blocks, WORK_DIR / "bg" / f"{img_path.parent.name}_{img_path.stem}.png")

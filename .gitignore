@@ -20,3 +20,6 @@ outputs/
 Thumbs.db
 .idea/
 .vscode/
+
+tools/bin/
+
