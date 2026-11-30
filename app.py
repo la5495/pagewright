@@ -1,0 +1,101 @@
+"""在线 Demo：上传 PDF → 下载可编辑 PPTX。
+
+启动：
+    pip install -r requirements.txt
+    uvicorn app:app --host 0.0.0.0 --port 8000
+"""
+import shutil
+import tempfile
+import uuid
+from pathlib import Path
+
+import fitz  # PyMuPDF
+from fastapi import FastAPI, File, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse
+
+from pipeline.build import add_page, new_presentation
+from pipeline.config import PAGE_W, ROOT
+from pipeline.vlm import parse_page
+
+app = FastAPI(title="PDF → 可编辑 PPTX")
+
+HTML = """<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PDF 转可编辑 PPTX</title>
+<style>
+ body{font-family:system-ui,-apple-system,"Microsoft YaHei",sans-serif;background:#f5f6f8;margin:0;padding:40px 16px;color:#1f2329}
+ .card{max-width:640px;margin:0 auto;background:#fff;border-radius:12px;padding:32px;box-shadow:0 6px 24px rgba(0,0,0,.06)}
+ h1{font-size:22px;margin:0 0 8px} p{color:#646a73;font-size:14px;line-height:1.7}
+ .drop{border:2px dashed #c9cdd4;border-radius:10px;padding:28px;text-align:center;margin:20px 0}
+ input[type=file]{margin:8px 0}
+ button{background:#1f6feb;color:#fff;border:0;border-radius:8px;padding:10px 22px;font-size:15px;cursor:pointer}
+ button:disabled{opacity:.5;cursor:wait}
+ #msg{font-size:14px;margin-top:14px;color:#646a73}
+</style></head><body>
+<div class="card">
+ <h1>PDF 画册 → 可编辑 PPTX</h1>
+ <p>上传图片版 PDF（每页一张页面图），下载转换后的 PPTX：文字、图片、表格均为独立对象，可单独编辑。</p>
+ <form id="f">
+  <div class="drop">
+   <input type="file" id="file" accept=".pdf" required>
+   <div><button id="btn" type="submit">开始转换</button></div>
+   <div id="msg">转换需要几十秒到几分钟，取决于页数</div>
+  </div>
+ </form>
+</div>
+<script>
+document.getElementById('f').addEventListener('submit', async e=>{
+  e.preventDefault();
+  const f = document.getElementById('file').files[0];
+  if(!f) return;
+  const btn = document.getElementById('btn'), msg = document.getElementById('msg');
+  btn.disabled = true; msg.textContent = '正在转换，请稍候…';
+  const fd = new FormData(); fd.append('file', f);
+  try{
+    const r = await fetch('/convert', {method:'POST', body:fd});
+    if(!r.ok) throw new Error(await r.text());
+    const blob = await r.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = f.name.replace(/\\.pdf$/i,'') + '.pptx';
+    a.click();
+    msg.textContent = '完成，已开始下载';
+  }catch(err){
+    msg.textContent = '失败：' + err.message;
+  }finally{ btn.disabled = false; }
+});
+</script></body></html>"""
+
+
+@app.get("/", response_class=HTMLResponse)
+def index():
+    return HTML
+
+
+@app.post("/convert")
+def convert(file: UploadFile = File(...)):
+    tmp = Path(tempfile.mkdtemp(prefix="pdf2pptx_"))
+    try:
+        pdf_path = tmp / "input.pdf"
+        with open(pdf_path, "wb") as fh:
+            shutil.copyfileobj(file.file, fh)
+
+        doc = fitz.open(pdf_path)
+        prs = new_presentation()
+        job = uuid.uuid4().hex[:8]
+        for i, page in enumerate(doc):
+            zoom = PAGE_W / page.rect.width
+            pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom))
+            img_path = tmp / f"{job}_p{i + 1:02d}.png"
+            pix.save(img_path)
+            blocks = parse_page(img_path, use_cache=False)["blocks"]
+            add_page(prs, img_path, blocks)
+        out_dir = ROOT / "outputs"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out = out_dir / f"{job}.pptx"
+        prs.save(out)
+        return FileResponse(str(out), filename="converted.pptx",
+                            media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

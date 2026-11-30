@@ -36,9 +36,9 @@ def _extract_json(text: str) -> dict:
 
 
 def parse_page(image_path: Path, use_cache: bool = True, retries: int = 2) -> dict:
-    """返回 {"blocks": [...]}，成功结果缓存到 work/elements/<stem>.json。"""
+    """返回 {"blocks": [...]}，成功结果缓存到 work/elements/<目录名>_<页名>.json。"""
     image_path = Path(image_path)
-    cache = CACHE_DIR / f"{image_path.stem}.json"
+    cache = CACHE_DIR / f"{image_path.parent.name}_{image_path.stem}.json"
     if use_cache and cache.exists():
         return json.loads(cache.read_text(encoding="utf-8"))
 
