@@ -2,7 +2,7 @@ import csv
 import json
 from pathlib import Path
 
-root = Path(r"D:\dsh\面试区\pdf2pptx")
+root = Path(r"D:\dsh\面试区\pagewright")
 cache = root / "work" / "elements"
 sets = ["测试1", "测试2", "测试3"]
 names = {"测试1": "测试1_宏远+莱奥特", "测试2": "测试2_柯幻熊猫", "测试3": "测试3_柯幻熊猫_水墨版"}

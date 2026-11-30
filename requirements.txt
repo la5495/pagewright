@@ -8,7 +8,6 @@ Pillow>=10.2.0
 fastapi>=0.110.0
 uvicorn>=0.29.0
 python-multipart>=0.0.9
-gradio>=4.44.0
 
 # PDF 读取（按需）
 PyMuPDF>=1.24.0

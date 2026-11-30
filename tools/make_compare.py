@@ -3,7 +3,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-ROOT = Path(r"D:\dsh\面试区\pdf2pptx")
+ROOT = Path(r"D:\dsh\面试区\pagewright")
 PAGES = Path(r"D:\dsh\面试区\pages")
 QA = ROOT / "work" / "qa"
 OUT = ROOT / "docs" / "compare"

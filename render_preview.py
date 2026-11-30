@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageFont, ImageDraw
 
-ROOT = Path(r"D:\dsh\面试区\pdf2pptx")
+ROOT = Path(r"D:\dsh\面试区\pagewright")
 sys.path.insert(0, str(ROOT))
 from pipeline.build import measure_text  # noqa: E402
 

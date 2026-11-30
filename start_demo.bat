@@ -4,7 +4,7 @@ setlocal
 cd /d "%~dp0"
 
 echo [1/2] starting demo server on 127.0.0.1:8011 ...
-start "pdf2pptx-server" ".venv\Scripts\python.exe" -m uvicorn app:app --host 127.0.0.1 --port 8011
+start "pagewright-server" ".venv\Scripts\python.exe" -m uvicorn app:app --host 127.0.0.1 --port 8011
 
 timeout /t 6 >nul
 
