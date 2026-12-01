@@ -39,7 +39,7 @@ for d in dirs.values():
 
 ## 在线 Demo
 
-- 地址：https://trustee-priced-economics-locks.trycloudflare.com
+- 地址：https://www.modelscope.cn/studios/la5495/pagewright
 - 说明：临时公网隧道，面试期间有效；失效可本地启动（见 README「快速开始」）
 - 功能：上传 PDF → 后台转换（显示进度）→ 下载 PPTX
 

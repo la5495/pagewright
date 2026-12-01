@@ -1,7 +1,7 @@
 import win32com.client
 from pathlib import Path
 
-ROOT = Path(r"D:\dsh\面试区\pagewright")
+ROOT = Path(r"D:\dsh\面试区\pdf2pptx")
 DOCS = ROOT / "docs"
 VER = DOCS / "verify"
 VER.mkdir(parents=True, exist_ok=True)

@@ -2,8 +2,8 @@
 
 本地开发用 app.py（FastAPI）；创空间只认 Gradio/Streamlit 默认 app.py，所以单独提供本文件。
 """
-import shutil
 import tempfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import fitz  # PyMuPDF
@@ -13,30 +13,47 @@ from pipeline.build import add_page, new_presentation
 from pipeline.config import PAGE_W
 from pipeline.vlm import parse_page
 
+MAX_WORKERS = 3
+
 
 def convert_pdf(file, progress=gr.Progress()):
     if file is None:
         raise gr.Error("请先上传一个 PDF 文件")
     tmp = Path(tempfile.mkdtemp(prefix="pagewright_"))
-    try:
-        doc = fitz.open(file.name)
-        total = doc.page_count
-        if total == 0:
-            raise gr.Error("PDF 没有页面")
-        prs = new_presentation()
-        for i, page in enumerate(doc):
-            progress(i / total, desc=f"正在处理第 {i + 1}/{total} 页")
-            zoom = PAGE_W / page.rect.width
-            pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom))
-            img_path = tmp / f"p{i + 1:02d}.png"
-            pix.save(img_path)
-            blocks = parse_page(img_path, use_cache=False)["blocks"]
-            add_page(prs, img_path, blocks)
-        out = tmp / "converted.pptx"
-        prs.save(out)
-        return str(out)
-    finally:
-        pass
+    doc = fitz.open(file.name)
+    total = doc.page_count
+    if total == 0:
+        raise gr.Error("PDF 没有页面")
+
+    # 1) 先渲染所有页（快）
+    imgs = []
+    for i, page in enumerate(doc):
+        zoom = PAGE_W / page.rect.width
+        pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom))
+        img_path = tmp / f"p{i + 1:02d}.png"
+        pix.save(img_path)
+        imgs.append(img_path)
+
+    # 2) 并发调用视觉模型（每页一次，3 路）
+    progress(0.02, desc=f"已渲染 {total} 页，开始识别")
+    blocks_map = {}
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as ex:
+        futures = {ex.submit(parse_page, p, False): p for p in imgs}
+        done = 0
+        for fut in as_completed(futures):
+            done += 1
+            progress(0.05 + 0.9 * done / total, desc=f"识别完成 {done}/{total} 页")
+            blocks_map[futures[fut]] = fut.result()["blocks"]
+
+    # 3) 按原顺序组装
+    prs = new_presentation()
+    for idx, p in enumerate(imgs):
+        add_page(prs, p, blocks_map[p])
+        progress(0.95 + 0.05 * (idx + 1) / total, desc=f"组装 {idx + 1}/{total} 页")
+
+    out = tmp / "converted.pptx"
+    prs.save(out)
+    return str(out)
 
 
 CSS = """
@@ -60,7 +77,7 @@ with gr.Blocks(title="pagewright", theme=gr.themes.Soft(), css=CSS) as demo:
         with gr.Column(scale=2):
             gr.Markdown(
                 """
-- 单页约 30–90 秒
+- 每页约 30–60 秒，多页并发识别
 - 建议先上传 1–3 页的样例
 - 输出：文字可改、图片可拖、表格可编辑
 """
@@ -73,7 +90,7 @@ with gr.Blocks(title="pagewright", theme=gr.themes.Soft(), css=CSS) as demo:
     gr.Markdown(
         """
 ---
-处理流程：PDF 渲染 → 视觉模型识别版面 → 底图重建 → python-pptx 组装。
+处理流程：PDF 渲染 → 视觉模型识别版面（并发）→ 底图重建 → python-pptx 组装。
 源码与逐页还原报告：<https://github.com/LA5495/pagewright>
 """
     )

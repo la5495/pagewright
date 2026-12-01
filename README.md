@@ -11,7 +11,7 @@
 
 - **输入**：PDF，每页是一张页面图（无文字层、无字体、无矢量图形）
 - **输出**：PPTX，原生文本框 / 图片对象 / 表格
-- **在线 Demo**：https://trustee-priced-economics-locks.trycloudflare.com （临时隧道；长期部署见 [docs/deploy-modelscope.md](docs/deploy-modelscope.md)）
+- **在线 Demo**：https://www.modelscope.cn/studios/la5495/pagewright （ModelScope 创空间，长期有效）
 
 ---
 

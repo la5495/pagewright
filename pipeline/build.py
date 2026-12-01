@@ -241,7 +241,13 @@ def add_text(slide, it: dict, w: int, h: int) -> None:
         col_w = box_w / max(len(lines), 1)
         pt = max(MIN_PT, min(pt, col_w * FONT_PT_PER_PX * 0.95))
         box_h = max(box_h, len(lines) * (col_w + 2))
-    elif "\n" in text or (has_cjk and len(text) > 20) or len(text) > 60:
+    elif "\n" in text:
+        wrap = True
+        line_w = max(estimate_text_width(ln, pt) for ln in lines)
+        if line_w > box_w * 1.02:
+            box_w = min(w - x0 - 10, int(line_w * 1.02))
+        box_h = min(h - y0, max(box_h, int(len(lines) * it["th"] * 1.5)))
+    elif (has_cjk and len(text) > 20) or len(text) > 60:
         wrap = True
         n_lines = max(1, int(np.ceil(estimate_text_width(text, pt) / box_w)))
         box_h = min(h - y0, max(box_h, int(n_lines * it["th"] * 1.4)))
