@@ -229,8 +229,19 @@ def add_text(slide, it: dict, w: int, h: int) -> None:
     box_w = max(x1 - x0, 10)
     box_h = max(y1 - y0, 10)
     has_cjk = any(ord(ch) > 0x2E80 for ch in text)
-    long_text = "\n" in text or (has_cjk and len(text) > 20) or len(text) > 60
-    if long_text:
+    lines = [ln for ln in text.split("\n") if ln.strip()]
+    # 竖排块：框窄而高、多行且每行短（如圆环内的「明确需求/制定标准/风险评估」）
+    is_vertical = (
+        box_h > box_w * 1.8
+        and 1 < len(lines) <= 5
+        and all(len(ln) <= 6 for ln in lines)
+    )
+    if is_vertical:
+        wrap = False
+        col_w = box_w / max(len(lines), 1)
+        pt = max(MIN_PT, min(pt, col_w * FONT_PT_PER_PX * 0.95))
+        box_h = max(box_h, len(lines) * (col_w + 2))
+    elif "\n" in text or (has_cjk and len(text) > 20) or len(text) > 60:
         wrap = True
         n_lines = max(1, int(np.ceil(estimate_text_width(text, pt) / box_w)))
         box_h = min(h - y0, max(box_h, int(n_lines * it["th"] * 1.4)))
@@ -246,6 +257,10 @@ def add_text(slide, it: dict, w: int, h: int) -> None:
     tf.auto_size = MSO_AUTO_SIZE.NONE
     tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = 0
     tf.vertical_anchor = MSO_ANCHOR.TOP if wrap else MSO_ANCHOR.MIDDLE
+    if is_vertical:
+        bodyPr = tf._txBody.find(qn("a:bodyPr"))
+        if bodyPr is not None:
+            bodyPr.set("vert", "eaVert")
     p = tf.paragraphs[0]
     p.alignment = ALIGN.get(b.get("align", "left"), PP_ALIGN.LEFT)
     run = p.add_run()
